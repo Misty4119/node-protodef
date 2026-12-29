@@ -71,16 +71,19 @@ export class FullPacketParser extends TransformSerialization {
   on(event: string | symbol, listener: (...args: any[]) => void): this
 }
 
-export interface CompilerTypes {
-  Read: Record<string, (...args: any[]) => any>
-  Write: Record<string, (...args: any[]) => any>
-  SizeOf: Record<string, (...args: any[]) => any>
-}
-
 type CompilerFunction = (...args: any[]) => any
 type CompilerTypeKind = 'native' | 'context' | 'parametrizable'
 type CompilerTypeDefinition = [kind: CompilerTypeKind, fn: CompilerFunction]
+type CompilerSizeOfDefinition =
+  | [kind: 'native', sizeOrFunction: CompilerFunction | number]
+  | [kind: 'context' | 'parametrizable', fn: CompilerFunction]
 type CompilerTypeDefinitions = Record<string, CompilerTypeDefinition>
+
+export interface CompilerTypes {
+  Read: CompilerTypeDefinitions
+  Write: CompilerTypeDefinitions
+  SizeOf: Record<string, CompilerSizeOfDefinition>
+}
 
 declare abstract class ProtodefBaseCompiler {
   primitiveTypes: Record<string, string>
