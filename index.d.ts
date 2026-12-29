@@ -1,159 +1,168 @@
 /// <reference types="node" />
 
-type ReadFn = (buffer: Buffer, cursor: number, _fieldInfo: any, rootNodes: any) => any
-type WriteFn = (value: any, buffer: Buffer, offset: number, _fieldInfo: any, rootNode: any) => number
-type SizeOfFn = ((value: any, _fieldInfo: any, rootNode: any) => number)
+import { Transform } from 'stream'
 
-type FieldInfo = string | { type: string, typeArgs: any }
-type TypeFunc = [ReadFn, WriteFn, number | SizeOfFn, ?any]
-type TypeParams = any
-declare interface TypeParamsCounted { count: number | FieldInfo, countType: TypeDef }
-type TypeDef = 'native' | TypeFunc | [string, any]
-type TypesDef = { [field: string]: TypeDef }
-type Protocol = {
-  types: TypesDef
-	[field: string]: TypeDef | Protocol
+export interface FieldInfoObject {
+  type: string
+  typeArgs?: unknown
 }
-type Results = {
-  value: any,
+
+export type FieldInfo = string | [type: string, typeArgs?: unknown] | FieldInfoObject
+
+export interface TypeResult<T = unknown> {
+  value: T
   size: number
 }
-type ExtendedResults = {
-  data: any,
-  metadata: {
-    size: number
-  },
-  buffer: Buffer,
+
+export interface ExtendedResults<T = unknown> {
+  data: T
+  metadata: { size: number }
+  buffer: Buffer
   fullBuffer: Buffer
 }
 
-declare abstract class TransformSerialization extends Transform {
-  private proto: ProtoDef
-  private mainType: string
-  constructor(proto: ProtoDef, mainType: string)
-  private _transform(chunk: any, enc: BufferEncoding, cb: CallableFunction): never
+export type ReadFn = (buffer: Buffer, cursor: number, fieldInfo: unknown, rootNode: unknown) => TypeResult
+export type WriteFn = (value: unknown, buffer: Buffer, offset: number, fieldInfo: unknown, rootNode: unknown) => number
+export type SizeOfFn = (value: unknown, fieldInfo: unknown, rootNode: unknown) => number
+export type TypeFunc = [read: ReadFn, write: WriteFn, sizeOf: number | SizeOfFn, schema?: unknown]
+export type TypeDef = 'native' | TypeFunc | [type: string, typeArgs?: unknown] | FieldInfoObject
+export type TypesDef = Record<string, TypeDef>
+
+export interface Protocol {
+  types?: TypesDef
+  [field: string]: TypeDef | TypesDef | Protocol | undefined
 }
 
-declare class ProtodefValidator {
-  constructor(typesSchemas: unknown)
-  createAjvInstance(typesSchemas): void
-  addDefaultTypes(): void
-  addTypes(schemas): void
-  typeToSchemaName(name: string): string
-  addType(name: string, schema: unknown): void
-  validateType(type: unknown): void
-  validateTypeGoingInside(type: unknown): void
-  validateProtocol(protocol: unknown): void
+export class ProtoDef {
+  readonly types: Record<string, TypeFunc | unknown>
+  constructor(validation?: boolean)
+  addType(name: string, definition: TypeDef, validate?: boolean): void
+  addTypes(types: TypesDef): void
+  addProtocol(protocol: Protocol, path: string[]): void
+  setVariable(key: string, value: unknown): void
+  read(buffer: Buffer, cursor: number, fieldInfo: FieldInfo, rootNode: unknown): TypeResult
+  write(value: unknown, buffer: Buffer, offset: number, fieldInfo: FieldInfo, rootNode: unknown): number
+  sizeOf(value: unknown, fieldInfo: FieldInfo, rootNode: unknown): number
+  createPacketBuffer(type: FieldInfo, packet: unknown): Buffer
+  parsePacketBuffer(type: FieldInfo, buffer: Buffer, offset?: number): ExtendedResults
 }
-declare type TypeDefKind = 'native' | 'context' | 'parametrizable'
+
+declare abstract class TransformSerialization extends Transform {
+  protected proto: ProtoDef | CompiledProtodef
+  protected mainType: string
+  protected constructor(proto: ProtoDef | CompiledProtodef, mainType: string)
+}
+
+export class Serializer extends TransformSerialization {
+  constructor(proto: ProtoDef | CompiledProtodef, mainType: string)
+  createPacketBuffer(packet: unknown): Buffer
+}
+
+export class Parser extends TransformSerialization {
+  constructor(proto: ProtoDef | CompiledProtodef, mainType: string)
+  parsePacketBuffer(buffer: Buffer): ExtendedResults
+}
+
+export class FullPacketParser extends TransformSerialization {
+  noErrorLogging: boolean
+  constructor(proto: ProtoDef | CompiledProtodef, mainType: string, noErrorLogging?: boolean)
+  parsePacketBuffer(buffer: Buffer): ExtendedResults
+  on(event: 'partialReadError', listener: (error: PartialReadError) => void): this
+  on(event: string | symbol, listener: (...args: any[]) => void): this
+}
+
+export interface CompilerTypes {
+  Read: Record<string, (...args: any[]) => any>
+  Write: Record<string, (...args: any[]) => any>
+  SizeOf: Record<string, (...args: any[]) => any>
+}
+
+type CompilerFunction = (...args: any[]) => any
+type CompilerTypeKind = 'native' | 'context' | 'parametrizable'
+type CompilerTypeDefinition = [kind: CompilerTypeKind, fn: CompilerFunction]
+type CompilerTypeDefinitions = Record<string, CompilerTypeDefinition>
 
 declare abstract class ProtodefBaseCompiler {
-  primitiveTypes = {}
-  native = {}
-  context = {}
-  types: TypesDef
-  scopeStack = []
-  parameterizableTypes = {}
-  addNativeType(type: string, fn: CallableFunction): void
-  addContextType(type: string, fn: CallableFunction): void
-  addParametrizableType(type: string, maker: CallableFunction): void
-  addTypes(types: { [key: string]: [TypeDefKind, CallableFunction] }): void
-  addProtocol(protocolData: Protocol, path: string[]): void
-  protected addTypesToCompile(types: any): void
-  protected indent(code: string, indent: string): string
-  protected getField(name: string): any
+  primitiveTypes: Record<string, string>
+  native: Record<string, CompilerFunction>
+  context: Record<string, string>
+  types: Record<string, unknown>
+  scopeStack: Array<Record<string, string>>
+  parameterizableTypes: Record<string, CompilerFunction>
+  addNativeType(type: string, fn: CompilerFunction): void
+  addContextType(type: string, fn: CompilerFunction): void
+  addParametrizableType(type: string, maker: CompilerFunction): void
+  addTypes(types: CompilerTypeDefinitions): void
+  addProtocol(protocol: Protocol, path: string[]): void
+  protected addTypesToCompile(types: TypesDef): void
+  protected indent(code: string, indent?: string): string
+  protected getField(name: string, noAssign?: boolean): string
   generate(): string
-  compile(code: string): Function<any>
-  protected wrapCode (code: string, args: string[]): string
-  protected compileType(type: string | any[]): string
+  compile(code: string): Record<string, CompilerFunction>
+  protected wrapCode(code: string, args?: string[]): string
+  protected compileType(type: unknown): string
 }
 
 declare class ProtodefReadCompiler extends ProtodefBaseCompiler {
-  private callType(value: string, type: string | any[], offsetExpr: string, args: string[]): string
+  private callType(type: unknown, offsetExpr?: string, args?: string[]): string
 }
 
 declare class ProtodefWriteCompiler extends ProtodefBaseCompiler {
-  private callType(value: string, type: string | any[], offsetExpr: string, args: string[]): string
+  private callType(value: string, type: unknown, offsetExpr?: string, args?: string[]): string
+  private callTypeSize(value: string, type: unknown): string
 }
 
 declare class ProtodefSizeOfCompiler extends ProtodefBaseCompiler {
-  private callType(value: string, type: string | any[], args: string[]): string
+  private callType(value: string, type: unknown, args?: string[]): string
 }
 
-declare class ProtodefCompiler {
+declare class CompiledProtodef {
+  read(buffer: Buffer, cursor: number, type: string): TypeResult
+  write(value: unknown, buffer: Buffer, cursor: number, type: string): number
+  sizeOf(value: unknown, type: string): number
+  createPacketBuffer(type: string, packet: unknown): Buffer
+  parsePacketBuffer(type: string, buffer: Buffer, offset?: number): ExtendedResults
+  setVariable(key: string, value: unknown): void
+}
+
+declare class ProtoDefCompilerClass {
   readCompiler: ProtodefReadCompiler
   writeCompiler: ProtodefWriteCompiler
   sizeOfCompiler: ProtodefSizeOfCompiler
-  addTypes(types: { [key: string]: [TypeDefKind, CallableFunction] }): void
-  addProtocol(protocolData: Protocol, path: string[]): void
-  protected addTypesToCompile(types: any): void
-  addVariable(key: string, val: any): void
-  compileProtoDefSync(options?: { printCode?: boolean }): CompiledProtoDef
+  addTypes(types: CompilerTypes): void
+  addTypesToCompile(types: TypesDef): void
+  addProtocol(protocol: Protocol, path: string[]): void
+  addVariable(key: string, value: unknown): void
+  compileProtoDefSync(options?: { printCode?: boolean }): CompiledProtodef
 }
 
-declare abstract class AbstractProtoDefInterface {
-  read: ReadFn
-  write: WriteFn
-  sizeOf: SizeOfFn
-  createPacketBuffer(type: string, packet: any): Buffer
-  parsePacketBuffer(type: string, buffer: Buffer, offset = 0): ExtendedResults
+export const Compiler: {
+  ReadCompiler: typeof ProtodefReadCompiler
+  WriteCompiler: typeof ProtodefWriteCompiler
+  SizeOfCompiler: typeof ProtodefSizeOfCompiler
+  ProtoDefCompiler: typeof ProtoDefCompilerClass
+  CompiledProtodef: typeof CompiledProtodef
 }
 
-declare class CompiledProtoDef extends AbstractProtoDefInterface {
-  private sizeOfCtx: SizeOfFn
-  private writeCtx: WriteFn
-  private readCtx: ReadFn
-  constructor(sizeOfCtx: SizeOfFn, writeCtx: WriteFn, readCtx: ReadFn)
-  setVariable(key: string, val: any): void
-}
+export type ProtoDefCompiler = InstanceType<typeof Compiler.ProtoDefCompiler>
+export type CompiledProtoDef = InstanceType<typeof Compiler.CompiledProtodef>
 
-declare class ProtodefPartialError extends Error {
-  partialReadError: true
-  // The chunk a FullPacketParser could not read; set when it emits 'partialReadError'.
+declare class PartialReadError extends Error {
+  readonly partialReadError: true
   buffer?: Buffer
   constructor(message?: string)
 }
 
-declare module 'protodef' {
-  export class ProtoDef extends AbstractProtoDefInterface {
-    private types: TypesDef
-    constructor(validation: boolean = true)
-    private addDefaultTypes(): void
-    addType(name: string, functions: TypeDef, validate = true): void 
-    addTypes(types: TypesDef): void
-    addProtocol(protocolData: Protocol, path: string[]): void
-    setVariable(key: string, val: any): void
-  }
-  export class Serializer extends TransformSerialization {
-    private queue: Buffer
-    createPacketBuffer(packet: any): Buffer
-  }
-  export class Parser extends TransformSerialization {
-    private queue: Buffer
-    parsePacketBuffer(packet: any): Buffer
-  }
-  export class FullPacketParser extends TransformSerialization {
-    noErrorLogging: boolean
-    constructor(proto: ProtoDef, mainType: string, noErrorLogging = false)
-    parsePacketBuffer(packet: any): Buffer
-    on(event: 'partialReadError', listener: (error: ProtodefPartialError) => void): this
-    on(event: string | symbol, listener: (...args: any[]) => void): this
-  }
-  export const Compiler: {
-    ReadCompiler: typeof ProtodefReadCompiler
-    WriteCompiler: typeof ProtodefWriteCompiler
-    SizeOfCompiler: typeof ProtodefSizeOfCompiler
-    ProtoDefCompiler: typeof ProtodefCompiler
-    CompiledProtodef: typeof CompiledProtodef
-  }
-  export const utils: {
-    getField(countField: string, context: object): any | undefined
-    getFieldInfo(fieldInfo: FieldInfo): FieldInfo
-    addErrorField(e: Error & { field: string }, field: string): Error & { field: string }
-    getCount(buffer: Buffer, offset: number, options: TypeParamsCounted, rootNode: any): { count: number, size: number }
-    sendCount(len: number, buffer: Buffer, offset: number, options: TypeParamsCounted, rootNode: any): number
-    calcCount(len: number, options: TypeParamsCounted, rootNode: any): number
-    tryCatch(tryfn: CallableFunction, catchfn: CallableFunction): any
-    PartialReadError
-  }
+export const utils: {
+  getField(countField: string, context: Record<string, unknown>): unknown
+  getFieldInfo(fieldInfo: FieldInfo): FieldInfoObject
+  addErrorField(error: Error & { field?: string }, field: string): never
+  getCount(buffer: Buffer, offset: number, options: { count?: number | string; countType?: FieldInfo }, rootNode: unknown): { count: number; size: number }
+  sendCount(length: number, buffer: Buffer, offset: number, options: { count?: number | string; countType?: FieldInfo }, rootNode: unknown): number
+  calcCount(length: number, options: { count?: number | string; countType?: FieldInfo }, rootNode: unknown): number
+  tryCatch<T>(tryFunction: () => T, catchFunction: (error: Error) => never): T
+  tryDoc<T>(tryFunction: () => T, field: string): T
+  PartialReadError: typeof PartialReadError
 }
+
+export const types: TypesDef
